@@ -17,6 +17,8 @@ import io.github.roony11_1.specification.core.filter.FilterExpression;
 import io.github.roony11_1.specification.core.filter.FilterOperator;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -168,8 +170,6 @@ class R2dbcCriteriaBuilderTest {
 
     @Test
     void likeConValorNuloFallaAlConstruirLaCondicion() {
-        // En core 2.0.0 la aridad se valida en el constructor:
-        // LIKE con valor nulo/blanco es MISSING_VALUE antes de llegar al builder.
         assertThatThrownBy(() -> new FilterCondition("nombre", FilterOperator.LIKE, null))
                 .isInstanceOf(FilterException.class)
                 .extracting(e -> ((FilterException) e).getCode())
@@ -287,6 +287,76 @@ class R2dbcCriteriaBuilderTest {
         assertThat(criteria.getGroup()).hasSize(2);
     }
 
+    // ---- Ergonomia (AbstractFilterBuilder) ----
+
+    @Test
+    void withWhenPredicateOmiteNullYPredicadoFalsoYAplicaCuandoPasa() {
+        AtomicInteger mapperCalls = new AtomicInteger();
+
+        Criteria criteria = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withWhen((String) null, v -> !v.isBlank(), v -> {
+                    mapperCalls.incrementAndGet();
+                    return new FilterCondition("nombre", FilterOperator.EQ, v);
+                })
+                .withWhen("   ", v -> !v.isBlank(), v -> {
+                    mapperCalls.incrementAndGet();
+                    return new FilterCondition("nombre", FilterOperator.EQ, v);
+                })
+                .withWhen("Congelados", v -> !v.isBlank(), v -> {
+                    mapperCalls.incrementAndGet();
+                    return new FilterCondition("nombre", FilterOperator.EQ, v);
+                })
+                .build();
+
+        assertThat(mapperCalls.get()).isEqualTo(1);
+        assertSingle(criteria, "nombre", Comparator.EQ, "Congelados");
+    }
+
+    @Test
+    void withWhenBooleanoEvaluaSupplierDiferidamente() {
+        AtomicBoolean supplierCalled = new AtomicBoolean(false);
+
+        Criteria skipped = new R2dbcCriteriaBuilder()
+                .withWhen(false, () -> {
+                    supplierCalled.set(true);
+                    return new FilterCondition("nombre", FilterOperator.EQ, "X");
+                })
+                .build();
+
+        assertThat(supplierCalled).isFalse();
+        assertThat(skipped).isSameAs(Criteria.empty());
+
+        Criteria applied = new R2dbcCriteriaBuilder()
+                .withWhen(true, () -> {
+                    supplierCalled.set(true);
+                    return new FilterCondition("nombre", FilterOperator.EQ, "X");
+                })
+                .build();
+
+        assertThat(supplierCalled).isTrue();
+        assertSingle(applied, "nombre", Comparator.EQ, "X");
+    }
+
+    @Test
+    void withGroupVacioEsNoOpYNoVacioAgregaCondiciones() {
+        Criteria empty = new R2dbcCriteriaBuilder()
+                .withGroup(group -> { /* vacio */ })
+                .build();
+
+        assertThat(empty).isSameAs(Criteria.empty());
+
+        Criteria nonEmpty = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withGroup(group -> group
+                        .add(new FilterCondition("nombre", FilterOperator.EQ, "A"))
+                        .add(new FilterCondition("edad", FilterOperator.GTE, "18")))
+                .build();
+
+        assertThat(nonEmpty.isGroup()).isTrue();
+        assertThat(nonEmpty.getGroup()).hasSize(2);
+        assertSimple((Criteria) nonEmpty.getGroup().get(0), "nombre", Comparator.EQ, "A");
+        assertSimple((Criteria) nonEmpty.getGroup().get(1), "edad", Comparator.GTE, 18);
+    }
+
     @Test
     void campoAnidadoLanzaFilterExceptionComoDiferenciaDocumentada() {
         var builder = new R2dbcCriteriaBuilder()
@@ -310,7 +380,6 @@ class R2dbcCriteriaBuilderTest {
 
     @Test
     void campoNuloFallaAlConstruirLaCondicion() {
-        // En core 2.0.0 el campo se valida en el constructor de FilterCondition.
         assertThatThrownBy(() -> new FilterCondition(null, FilterOperator.EQ, "x"))
                 .isInstanceOf(FilterException.class)
                 .extracting(e -> ((FilterException) e).getCode())

@@ -13,61 +13,17 @@ import io.github.roony11_1.specification.core.converter.DefaultValueConverter;
 import io.github.roony11_1.specification.core.converter.IValueConverter;
 import io.github.roony11_1.specification.core.exceptions.FilterErrorCode;
 import io.github.roony11_1.specification.core.exceptions.FilterException;
+import io.github.roony11_1.specification.core.filter.AbstractFilterBuilder;
 import io.github.roony11_1.specification.core.filter.FilterCondition;
 import io.github.roony11_1.specification.core.filter.FilterConditions;
 import io.github.roony11_1.specification.core.filter.FilterExpression;
 import io.github.roony11_1.specification.core.filter.FilterOperator;
 
-/**
- * Convierte condiciones de filtro de {@code roony-specification-core} (2.0.0)
- * en un {@link Criteria} de Spring Data Relational/R2DBC.
- * <p>
- * Es el equivalente reactivo de {@code JpaPredicateBuilder}
- * (roony-specification-jpa): ambas clases comparten el mismo modelo
- * ({@link FilterConditions}, {@link FilterCondition}, {@link FilterOperator},
- * {@link FilterExpression}) y la misma semantica de filtrado, pero producen
- * el backend de su framework: JPA -&gt; {@code Predicate}, R2DBC -&gt;
- * {@code Criteria}.
- * <p>
- * El nombre de propiedad Java se mantiene tal cual en el {@code Criteria}; el
- * mapeo {@code propiedad -&gt; columna} (incluyendo {@code @Column} y la
- * {@code NamingStrategy}) lo resuelve Spring Data al momento de ejecutar la
- * consulta con {@code R2dbcEntityTemplate} / {@code QueryMapper}.
- * <p>
- * La conversion {@code Map<String, String> -&gt; FilterConditions} pertenece a
- * roony-specification-query-params y queda fuera de este modulo.
- * <p>
- * <b>Combinacion logica:</b> las condiciones agregadas con {@link #withCondition}
- * / {@link #withConditions} se combinan con AND. Con {@link #withExpression}
- * se acepta un {@link FilterExpression} completo (AND/OR/NOT y agrupaciones);
- * si hay condiciones acumuladas y una expresion, ambas se combinan con AND
- * (igual que {@code JpaPredicateBuilder}). {@code Spring Data Criteria} no
- * tiene un NOT generico: NOT se traduce empujando la negacion hasta las hojas
- * (De Morgan: {@code NOT(A AND B) = NOT A OR NOT B},
- * {@code NOT(A OR B) = NOT A AND NOT B}) e invirtiendo el comparador de cada
- * hoja ({@code EQ&lt;-&gt;NE}, {@code GT&lt;-&gt;LTE}, {@code IN&lt;-&gt;NOT IN},
- * {@code BETWEEN&lt;-&gt;NOT BETWEEN}, {@code LIKE&lt;-&gt;NOT LIKE},
- * {@code IS_NULL&lt;-&gt;IS_NOT_NULL}). Bajo logica trivalente SQL (3VL) esa
- * transformacion es equivalente y conserva la misma semantica {@code WHERE}
- * (solo TRUE pasa; {@code NOT UNKNOWN = UNKNOWN}).
- * <p>
- * <b>Semantica SQL 3VL</b>: una condicion sobre un campo {@code NULL} es
- * {@code UNKNOWN} (salvo {@code IS_NULL} / {@code IS_NOT_NULL}); el
- * {@code WHERE} solo conserva {@code TRUE}. Es la misma semantica que
- * {@code InMemoryFilter} y el adaptador JPA.
- * <p>
- * Casos sin representacion en {@code Criteria}: un {@code OR} vacio (falso
- * logico) lanza {@link FilterException} {@code UNSUPPORTED_TYPE}, porque
- * {@code Criteria} no tiene un literal "false" independiente de una columna.
- * Una {@code And} vacia produce {@link Criteria#empty()}.
- */
-public class R2dbcCriteriaBuilder
+public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBuilder>
 {
-    private final FilterConditions conditions;
     private final Class<?> entityType;
     private final IValueConverter converter;
     private RelationalMappingContext mappingContext;
-    private FilterExpression expression;
 
     public R2dbcCriteriaBuilder()
     {
@@ -96,41 +52,14 @@ public class R2dbcCriteriaBuilder
 
     public R2dbcCriteriaBuilder(FilterConditions conditions, Class<?> entityType, IValueConverter converter)
     {
-        this.conditions = conditions != null ? conditions : new FilterConditions();
+        super(conditions);
         this.entityType = entityType;
         this.converter = converter != null ? converter : new DefaultValueConverter();
-        this.expression = null;
     }
 
-    public R2dbcCriteriaBuilder withCondition(FilterCondition condition)
+    @Override
+    protected R2dbcCriteriaBuilder self()
     {
-        conditions.add(condition);
-        return this;
-    }
-
-    public R2dbcCriteriaBuilder withConditions(List<FilterCondition> conditions)
-    {
-        this.conditions.addAll(conditions);
-        return this;
-    }
-
-    public R2dbcCriteriaBuilder withConditions(FilterConditions conditions)
-    {
-        if (conditions != null)
-        {
-            this.conditions.addAll(conditions.getConditions());
-        }
-        return this;
-    }
-
-    /**
-     * Fija la expresion completa (AND/OR/NOT) a traducir. Si ademas hay
-     * condiciones acumuladas con {@code with*}, el resultado es su AND.
-     * {@code null} limpia la expresion y deja solo las condiciones.
-     */
-    public R2dbcCriteriaBuilder withExpression(FilterExpression expression)
-    {
-        this.expression = expression;
         return this;
     }
 
@@ -143,35 +72,17 @@ public class R2dbcCriteriaBuilder
         return walk(resolveEffectiveExpression(), false);
     }
 
-    private FilterExpression resolveEffectiveExpression()
-    {
-        if (this.expression == null)
-            return conditions.toExpression();
-
-        if (conditions.isEmpty())
-            return this.expression;
-
-        return FilterExpression
-            .and(conditions.toExpression(), this.expression);
-    }
-
     private Criteria walk(FilterExpression expression, boolean negated)
     {
         return switch (expression)
         {
             case FilterExpression.Condition condition -> buildLeaf(condition.condition(), negated);
-            // NOT(A AND B) = NOT A OR NOT B; en positivo, AND de las hijas
             case FilterExpression.And and -> combine(and.children(), negated, negated);
-            // NOT(A OR B) = NOT A AND NOT B; en positivo, OR de las hijas
             case FilterExpression.Or or -> combine(or.children(), !negated, negated);
             case FilterExpression.Not not -> walk(not.child(), !negated);
         };
     }
 
-    /**
-     * Combina las hijas ya caminadas. {@code or} = true produce un grupo OR;
-     * false, un grupo AND. {@code childNegated} se propaga a cada hija.
-     */
     private Criteria combine(List<FilterExpression> children, boolean or, boolean childNegated)
     {
         if (children.isEmpty())
@@ -198,8 +109,6 @@ public class R2dbcCriteriaBuilder
         if (!or)
             return Criteria.from(built);
 
-        // Criteria.empty().or(grupo) perderia el OR (el combinator inicial
-        // manda AND): el OR se construye plegando desde el primer hijo.
         Criteria result = built.get(0);
 
         for (int i = 1; i < built.size(); i++)
@@ -282,7 +191,6 @@ public class R2dbcCriteriaBuilder
     {
         Object value = converter.convertValue(javaType, requireValue(condition, operator.name()));
 
-        // Con negacion, el comparador se invierte (equivalente bajo 3VL)
         return switch (operator)
         {
             case EQ -> negated ? Criteria.where(field).not(value) : Criteria.where(field).is(value);
