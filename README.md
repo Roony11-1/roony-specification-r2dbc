@@ -3,14 +3,14 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Java](https://img.shields.io/badge/Java-21%2B-blue)
 
-Adaptador **Spring Data R2DBC** de **`roony-specification-core`**. Expone `R2dbcCriteriaBuilder`, que convierte `FilterConditions` en un `Criteria` de Spring Data Relational/R2DBC.
+Adaptador **Spring Data R2DBC** de **`roony-specification-core` 2.0.0**. Expone `R2dbcCriteriaBuilder`, que convierte `FilterConditions` y `FilterExpression` en un `Criteria` de Spring Data Relational/R2DBC.
 
 Es el equivalente reactivo de **`roony-specification-jpa`**: ambos comparten el mismo modelo y la misma semántica de filtrado, pero producen el backend de su framework:
 
 ```text
                     core
                      │
-              FilterConditions
+        FilterConditions / FilterExpression
                  /        \
                 ↓          ↓
               JPA        R2DBC      ← este módulo
@@ -25,11 +25,11 @@ Es el equivalente reactivo de **`roony-specification-jpa`**: ambos comparten el 
 ```text
 HTTP/query params
        ↓
-roony-specification-query-params → QueryParamsFilterParser (Map<String,String> → FilterConditions) [módulo separado]
+roony-specification-query-params → QueryParamsFilterParser (Map<String,String> → FilterConditions/FilterExpression) [módulo separado]
        ↓
-roony-specification-core         → FilterCondition, FilterConditions, FilterOperator, FilterParser, FilterException, ValueConverter
+roony-specification-core         → FilterCondition, FilterConditions, FilterExpression, FilterOperator, IFilterParser, FilterException, IValueConverter
        ↓
-roony-specification-r2dbc        → R2dbcCriteriaBuilder (FilterConditions → Criteria) ← ESTE MÓDULO
+roony-specification-r2dbc        → R2dbcCriteriaBuilder (FilterConditions/FilterExpression → Criteria) ← ESTE MÓDULO
        ↓
 Spring Data R2DBC                → R2dbcEntityTemplate (Criteria → Query → SQL → Entity)
 ```
@@ -40,21 +40,40 @@ Spring Data R2DBC                → R2dbcEntityTemplate (Criteria → Query →
 <dependency>
     <groupId>io.github.roony11-1</groupId>
     <artifactId>roony-specification-r2dbc</artifactId>
-    <version>1.0.0</version>
+    <version>2.0.0</version>
 </dependency>
 ```
 
-> `spring-data-r2dbc` (y sus transitivas: `spring-data-relational`, `spring-data-commons`, `r2dbc-spi`, `reactor-core`) llega de forma transitiva. Este módulo **no** depende de `spring-data-jpa`, `jakarta.persistence`, `spring-webflux` ni de `roony-specification-query-params`.
+Este módulo depende de `roony-specification-core` **2.0.0** (requiere Java 21).
+
+> `spring-data-r2dbc` (y sus transitivas: `spring-data-relational`, `spring-data-commons`, `r2dbc-spi`, `reactor-core`) llega en forma transitiva. Este módulo **no** depende de `spring-data-jpa`, `jakarta.persistence`, `spring-webflux` ni de `roony-specification-query-params`.
 
 ## Uso
 
 ```java
+import io.github.roony11_1.specification.core.filter.FilterCondition;
+import io.github.roony11_1.specification.core.filter.FilterConditions;
+import io.github.roony11_1.specification.core.filter.FilterExpression;
+import io.github.roony11_1.specification.core.filter.FilterOperator;
+
 FilterConditions conditions = new FilterConditions()
         .add(new FilterCondition("nombre", FilterOperator.ILIKE, "Ric"))
         .add(new FilterCondition("edad", FilterOperator.GTE, "18"))
         .add(new FilterCondition("activo", FilterOperator.EQ, "true"));
 
 Criteria criteria = new R2dbcCriteriaBuilder(conditions, Usuario.class).build();
+
+// Expresión completa (AND/OR/NOT):
+FilterExpression expr = FilterExpression.and(
+        FilterExpression.or(
+                FilterExpression.condition(new FilterCondition("nombre", FilterOperator.EQ, "A")),
+                FilterExpression.condition(new FilterCondition("nombre", FilterOperator.EQ, "B"))),
+        FilterExpression.not(
+                FilterExpression.condition(new FilterCondition("activo", FilterOperator.EQ, "false"))));
+
+Criteria criteria2 = new R2dbcCriteriaBuilder(new FilterConditions(), Usuario.class)
+        .withExpression(expr)
+        .build();
 
 // Spring resuelve property → columna (@Column / NamingStrategy) y ejecuta:
 Query query = Query.query(criteria).with(pageable);
@@ -64,7 +83,7 @@ Flux<Usuario> flujo = template.select(Usuario.class).matching(query).all();
 La librería resuelve únicamente:
 
 ```text
-FilterConditions → Criteria
+FilterConditions / FilterExpression → Criteria
 ```
 
 y Spring resuelve:
@@ -96,17 +115,23 @@ public Flux<Usuario> listar(@RequestParam Map<String, String> params) {
 new R2dbcCriteriaBuilder()                                     // sin condiciones
 new R2dbcCriteriaBuilder(FilterConditions)
 new R2dbcCriteriaBuilder(List<FilterCondition>)
-new R2dbcCriteriaBuilder(FilterConditions, Class<?> entityType)  // habilita ValueConverter tipado
+new R2dbcCriteriaBuilder(FilterConditions, Class<?> entityType)  // habilita conversión tipada por property
 new R2dbcCriteriaBuilder(List<FilterCondition>, Class<?> entityType)
+new R2dbcCriteriaBuilder(FilterConditions, Class<?> entityType, IValueConverter)
 
-.withCondition(FilterCondition)                                 // agrega una condición
-.withConditions(List<FilterCondition>)                          // agrega varias condiciones
-.withConditions(FilterConditions)                               // agrega un conjunto de condiciones
+.withCondition(FilterCondition)                                 // agrega una condición (AND)
+.withConditions(List<FilterCondition>)                          // agrega varias condiciones (AND)
+.withConditions(FilterConditions)                               // agrega un conjunto de condiciones (AND)
+.withExpression(FilterExpression)                               // expresión completa AND/OR/NOT
 
 .build()                                                        // → Criteria
 ```
 
-Con `FilterConditions` vacías devuelve `Criteria.empty()`. Los métodos `with*` son acumulativos.
+Con `FilterConditions` vacías (y sin expresión) devuelve `Criteria.empty()`. Una `FilterExpression.And` vacía también produce `Criteria.empty()`. Los métodos `with*` de condiciones son acumulativos; `withExpression` fija la expresión (reemplaza la anterior; `null` la limpia). Si hay condiciones acumuladas **y** una expresión, ambas se combinan con **AND** (igual que `JpaPredicateBuilder`).
+
+### NOT sin `Criteria.not`
+
+`Criteria` de Spring Data no tiene un NOT genérico. Este módulo traduce `NOT` empujando la negación hasta las hojas (De Morgan: `NOT(A AND B) = NOT A OR NOT B`, `NOT(A OR B) = NOT A AND NOT B`) e invirtiendo el comparador de cada hoja. Bajo semántica SQL 3VL esa transformación es equivalente a `NOT(...)` y conserva el mismo resultado en un `WHERE` (solo pasa `TRUE`). Un `OR` vacío no tiene representación en `Criteria` (no hay un literal falso independiente de una columna) y lanza `FilterException` con código `UNSUPPORTED_TYPE`.
 
 ## Operadores soportados (paridad con JPA)
 
@@ -121,15 +146,22 @@ Con `FilterConditions` vacías devuelve `Criteria.empty()`. Los métodos `with*`
 | `ILIKE` | `where(f).like("%v%").ignoreCase(true)` | `campo LIKE '%valor%'` case-insensitive |
 | `IS_NULL` / `IS_NOT_NULL` | `isNull()` / `isNotNull()` | `campo IS [NOT] NULL` |
 
+Con negación (`NOT hoja`): `EQ↔NE`, `GT↔LTE`, `GTE↔LT`, `LT↔GTE`, `LTE↔GT`, `IN↔NOT IN` (`notIn`), `BETWEEN↔NOT BETWEEN` (`notBetween`), `LIKE↔NOT LIKE` (`notLike`; `ILIKE` niega manteniendo `ignoreCase`), `IS_NULL↔IS_NOT_NULL`.
+
 > **Nota sobre `LIKE`/`ILIKE`:** igual que `JpaPredicateBuilder`, el builder siempre envuelve la palabra con `%…%`. El SQL generado difiere (JPA usa `LOWER`, R2DBC usa `UPPER`) pero el comportamiento observable es el mismo. No se añade escaping adicional de `%` / `_`, de forma coherente con JPA.
 
-## Conversión de tipos
+## Semántica SQL 3VL
 
-- Cuando se proporciona `entityType`, el builder obtiene el tipo Java de la propiedad mediante la metadata de Spring Data Relational (`RelationalPersistentEntity.getPersistentProperty(field).getType()`) y se lo pasa a `ValueConverter` (`convertValue` / `convertList`) — análogo a cómo JPA obtiene el tipo desde `Path.getJavaType()`.
+Este módulo usa la semántica del motor SQL (3VL), alineada con `InMemoryFilter` de core y con JPA: una condición sobre un campo `NULL` es `UNKNOWN` (salvo `IS_NULL` / `IS_NOT_NULL`); `NOT UNKNOWN = UNKNOWN`; `UNKNOWN AND FALSE = FALSE`; `UNKNOWN OR TRUE = TRUE`. Como en un `WHERE`, solo se conserva `TRUE`. La misma `FilterExpression` selecciona las mismas filas en memoria que en base de datos (salvo diferencias propias de cada BD, p. ej. `LIKE`/`ILIKE`). Ver `FilterExpression` en el README de `roony-specification-core`.
+
+## Conversión de tipos y valores tipados
+
+- Cuando se proporciona `entityType`, el builder obtiene el tipo Java de la propiedad mediante la metadata de Spring Data Relational (`RelationalPersistentEntity.getPersistentProperty(field).getType()`) y convierte con un `IValueConverter` (`convertValue` / `convertList(Class, Object)`; por defecto `DefaultValueConverter`) — análogo a cómo JPA obtiene el tipo desde `Path.getJavaType()`.
 - Cuando **no** se proporciona `entityType`, se usa el fallback `String` (sin conversión).
-- Los valores `"null"` no se pasan a `ValueConverter` para `IS_NULL` / `IS_NOT_NULL`.
+- Los valores pueden venir como texto (query params) o **ya tipados** desde código Java: `IN` acepta una `Collection`/array tipados además de la cadena `"1,2,3"`, y los escalares que ya son del tipo de la propiedad no pasan por una conversión textual. Ver «Valores ya tipados» en el README de `roony-specification-core`.
+- Los operadores unarios (`IS_NULL` / `IS_NOT_NULL`) no convierten valores. La aridad se valida al construir el `FilterCondition` en core (`MISSING_VALUE` / `INVALID_ARITY`).
 
-Tipos soportados por `ValueConverter` (desde `core`): primitivos y wrappers, enums, `LocalDate` / `LocalDateTime` / `Instant` / `OffsetDateTime`, `UUID`, `String`.
+Tipos soportados por `DefaultValueConverter` (desde `core`): primitivos y wrappers, enums, `LocalDate` / `LocalDateTime` / `LocalTime` / `Instant` / `OffsetDateTime`, `UUID`, `String`.
 
 ## Mapping de propiedades
 
@@ -171,15 +203,15 @@ R2DBC **no** tiene joins de navegación en `Criteria`. Para obtener una consulta
 var conditions = QueryParamsFilterParser.parse(params, Map.of("comuna", "comunaNombre"));
 ```
 
-Si se pasa un campo con `.`, `R2dbcCriteriaBuilder` devuelve `FilterException` con un mensaje claro.
+Si se pasa un campo con `.`, `R2dbcCriteriaBuilder` devuelve `FilterException` `INVALID_FIELD` con un mensaje claro.
 
 ## Errores
 
-`FilterException` (un `RuntimeException`) se propaga ante valores mal tipados, campos inexistentes (con `entityType`), campos anidados no soportados o campos nulos/vacíos — coherente con el resto de la librería.
+`FilterException` (un `RuntimeException`, de core 2.0.0) se propaga ante valores mal tipados (con el campo asociado), campos inexistentes (con `entityType`), campos anidados no soportados, un `OR` vacío sin representación, o campos nulos/vacíos — coherente con el resto de la librería.
 
 ## Dependencias
 
-- `roony-specification-core` (filtros, sintaxis y `ValueConverter`)
+- `roony-specification-core` 2.0.0 (filtros, sintaxis, `IValueConverter`, expresiones)
 - `spring-data-r2dbc` (compile; aporta `Criteria`/`Query` y el mapping)
 
 **No depende de:** `spring-data-jpa`, `jakarta.persistence`, `spring-webflux`, `roony-specification-query-params`.

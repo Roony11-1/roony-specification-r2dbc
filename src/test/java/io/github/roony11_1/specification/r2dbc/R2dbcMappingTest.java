@@ -1,8 +1,8 @@
 package io.github.roony11_1.specification.r2dbc;
 
-import io.github.roony11_1.specification.core.FilterCondition;
-import io.github.roony11_1.specification.core.FilterConditions;
-import io.github.roony11_1.specification.core.FilterOperator;
+import io.github.roony11_1.specification.core.filter.FilterCondition;
+import io.github.roony11_1.specification.core.filter.FilterConditions;
+import io.github.roony11_1.specification.core.filter.FilterOperator;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.data.annotation.Id;

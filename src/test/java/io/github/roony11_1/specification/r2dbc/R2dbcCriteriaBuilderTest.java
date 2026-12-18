@@ -1,18 +1,20 @@
 package io.github.roony11_1.specification.r2dbc;
 
-import io.github.roony11_1.specification.core.FilterCondition;
-import io.github.roony11_1.specification.core.FilterConditions;
-import io.github.roony11_1.specification.core.FilterException;
-import io.github.roony11_1.specification.core.FilterOperator;
-
 import org.junit.jupiter.api.Test;
 import org.springframework.data.annotation.Id;
-import org.springframework.data.relational.core.mapping.Column;
 import org.springframework.data.relational.core.mapping.Table;
 import org.springframework.data.relational.core.query.Criteria;
 import org.springframework.data.relational.core.query.CriteriaDefinition;
+import org.springframework.data.relational.core.query.CriteriaDefinition.Combinator;
 import org.springframework.data.relational.core.query.CriteriaDefinition.Comparator;
 import org.springframework.data.util.Pair;
+
+import io.github.roony11_1.specification.core.exceptions.FilterErrorCode;
+import io.github.roony11_1.specification.core.exceptions.FilterException;
+import io.github.roony11_1.specification.core.filter.FilterCondition;
+import io.github.roony11_1.specification.core.filter.FilterConditions;
+import io.github.roony11_1.specification.core.filter.FilterExpression;
+import io.github.roony11_1.specification.core.filter.FilterOperator;
 
 import java.util.List;
 
@@ -48,6 +50,10 @@ class R2dbcCriteriaBuilderTest {
     private static void assertSingle(Criteria build, String column, Comparator comparator, Object value) {
         assertThat(build.isGroup()).isFalse();
         assertSimple(build, column, comparator, value);
+    }
+
+    private static FilterExpression cond(String field, FilterOperator op, Object value) {
+        return FilterExpression.condition(new FilterCondition(field, op, value));
     }
 
     @Test
@@ -87,6 +93,14 @@ class R2dbcCriteriaBuilderTest {
     void equalityConvierteElValorSegunElTipoDeLaEntidad() {
         var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
                 .withCondition(new FilterCondition("id", FilterOperator.EQ, "5"));
+
+        assertSingle(builder.build(), "id", Comparator.EQ, 5L);
+    }
+
+    @Test
+    void equalityAceptaValorYaTipado() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withCondition(new FilterCondition("id", FilterOperator.EQ, 5L));
 
         assertSingle(builder.build(), "id", Comparator.EQ, 5L);
     }
@@ -153,11 +167,13 @@ class R2dbcCriteriaBuilderTest {
     }
 
     @Test
-    void likeConValorNuloGeneraWildcardsVacios() {
-        var builder = new R2dbcCriteriaBuilder()
-                .withCondition(new FilterCondition("nombre", FilterOperator.LIKE, null));
-
-        assertSingle(builder.build(), "nombre", Comparator.LIKE, "%%");
+    void likeConValorNuloFallaAlConstruirLaCondicion() {
+        // En core 2.0.0 la aridad se valida en el constructor:
+        // LIKE con valor nulo/blanco es MISSING_VALUE antes de llegar al builder.
+        assertThatThrownBy(() -> new FilterCondition("nombre", FilterOperator.LIKE, null))
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.MISSING_VALUE);
     }
 
     @Test
@@ -171,19 +187,27 @@ class R2dbcCriteriaBuilderTest {
     }
 
     @Test
-    void ilikeConValorNuloGeneraWildcardsVaciosCaseInsensitive() {
-        var builder = new R2dbcCriteriaBuilder()
-                .withCondition(new FilterCondition("nombre", FilterOperator.ILIKE, null));
-
-        Criteria criteria = builder.build();
-
-        assertSimple(criteria, "nombre", Comparator.LIKE, "%%", true);
+    void ilikeConValorNuloFallaAlConstruirLaCondicion() {
+        assertThatThrownBy(() -> new FilterCondition("nombre", FilterOperator.ILIKE, null))
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.MISSING_VALUE);
     }
 
     @Test
     void inConvierteCadaElementoDeLaLista() {
         var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
                 .withCondition(new FilterCondition("id", FilterOperator.IN, "1,2,3"));
+
+        Criteria criteria = builder.build();
+
+        assertSingle(criteria, "id", Comparator.IN, List.of(1L, 2L, 3L));
+    }
+
+    @Test
+    void inAceptaColeccionYaTipada() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withCondition(new FilterCondition("id", FilterOperator.IN, List.of(1L, 2L, 3L)));
 
         Criteria criteria = builder.build();
 
@@ -285,12 +309,12 @@ class R2dbcCriteriaBuilderTest {
     }
 
     @Test
-    void campoNuloOLanzaFilterException() {
-        var builder = new R2dbcCriteriaBuilder()
-                .withCondition(new FilterCondition(null, FilterOperator.EQ, "x"));
-
-        assertThatThrownBy(builder::build)
-                .isInstanceOf(FilterException.class);
+    void campoNuloFallaAlConstruirLaCondicion() {
+        // En core 2.0.0 el campo se valida en el constructor de FilterCondition.
+        assertThatThrownBy(() -> new FilterCondition(null, FilterOperator.EQ, "x"))
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.INVALID_FIELD);
     }
 
     @Test
@@ -301,5 +325,143 @@ class R2dbcCriteriaBuilderTest {
         assertThatThrownBy(builder::build)
                 .isInstanceOf(FilterException.class)
                 .hasMessageContaining("temperaturaMin");
+    }
+
+    // ---- FilterExpression: OR / NOT / agrupaciones ----
+
+    @Test
+    void orConDosHojasGeneraGrupoOr() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withExpression(FilterExpression.or(
+                        cond("nombre", FilterOperator.EQ, "A"),
+                        cond("activo", FilterOperator.EQ, "true")));
+
+        Criteria criteria = builder.build();
+
+        assertThat(criteria.isGroup()).isTrue();
+        assertThat(criteria.getCombinator()).isEqualTo(Combinator.OR);
+        assertThat(criteria.getGroup()).hasSize(1);
+        assertSimple((Criteria) criteria.getGroup().get(0), "activo", Comparator.EQ, true);
+        assertSimple((Criteria) criteria.getPrevious(), "nombre", Comparator.EQ, "A");
+    }
+
+    @Test
+    void andVacioConExpresionEsCriteriaVacio() {
+        Criteria criteria = new R2dbcCriteriaBuilder()
+                .withExpression(FilterExpression.and())
+                .build();
+
+        assertThat(criteria).isSameAs(Criteria.empty());
+    }
+
+    @Test
+    void orVacioNoTieneRepresentacion() {
+        var builder = new R2dbcCriteriaBuilder()
+                .withExpression(FilterExpression.or());
+
+        assertThatThrownBy(builder::build)
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.UNSUPPORTED_TYPE);
+    }
+
+    @Test
+    void notDeHojaInvierteElComparador() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withExpression(FilterExpression.not(cond("edad", FilterOperator.GT, "18")));
+
+        assertSingle(builder.build(), "edad", Comparator.LTE, 18);
+    }
+
+    @Test
+    void notDeIsNullEsIsNotNull() {
+        var builder = new R2dbcCriteriaBuilder()
+                .withExpression(FilterExpression.not(cond("descripcion", FilterOperator.IS_NULL, null)));
+
+        assertSingle(builder.build(), "descripcion", Comparator.IS_NOT_NULL, null);
+    }
+
+    @Test
+    void notDeAndEsOrDeHojasNegadas() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withExpression(FilterExpression.not(FilterExpression.and(
+                        cond("nombre", FilterOperator.EQ, "A"),
+                        cond("edad", FilterOperator.GTE, "18"))));
+
+        Criteria criteria = builder.build();
+
+        assertThat(criteria.isGroup()).isTrue();
+        assertThat(criteria.getCombinator()).isEqualTo(Combinator.OR);
+        assertSimple((Criteria) criteria.getGroup().get(0), "edad", Comparator.LT, 18);
+        assertSimple((Criteria) criteria.getPrevious(), "nombre", Comparator.NEQ, "A");
+    }
+
+    @Test
+    void notDeOrEsAndDeHojasNegadas() {
+        var builder = new R2dbcCriteriaBuilder()
+                .withExpression(FilterExpression.not(FilterExpression.or(
+                        cond("nombre", FilterOperator.EQ, "A"),
+                        cond("activo", FilterOperator.EQ, "true"))));
+
+        Criteria criteria = builder.build();
+
+        assertThat(criteria.isGroup()).isTrue();
+        assertThat(criteria.getGroup()).hasSize(2);
+        assertSimple((Criteria) criteria.getGroup().get(0), "nombre", Comparator.NEQ, "A");
+        assertSimple((Criteria) criteria.getGroup().get(1), "activo", Comparator.NEQ, "true");
+    }
+
+    @Test
+    void dobleNegacionVuelveAlComparadorOriginal() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withExpression(FilterExpression.not(
+                        FilterExpression.not(cond("edad", FilterOperator.GTE, "18"))));
+
+        assertSingle(builder.build(), "edad", Comparator.GTE, 18);
+    }
+
+    @Test
+    void notDeInEsNotIn() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withExpression(FilterExpression.not(cond("id", FilterOperator.IN, "1,2")));
+
+        assertSingle(builder.build(), "id", Comparator.NOT_IN, List.of(1L, 2L));
+    }
+
+    @Test
+    void condicionesMasExpresionSeCombinanConAnd() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withCondition(new FilterCondition("nombre", FilterOperator.EQ, "A"))
+                .withExpression(FilterExpression.or(
+                        cond("edad", FilterOperator.GT, "18"),
+                        cond("activo", FilterOperator.EQ, "true")));
+
+        Criteria criteria = builder.build();
+
+        assertThat(criteria.isGroup()).isTrue();
+        assertThat(criteria.getGroup()).hasSize(2);
+        assertSimple((Criteria) criteria.getGroup().get(0), "nombre", Comparator.EQ, "A");
+
+        Criteria orGroup = (Criteria) criteria.getGroup().get(1);
+        assertThat(orGroup.getCombinator()).isEqualTo(Combinator.OR);
+    }
+
+    @Test
+    void expresionAnidadaOrDentroDeAnd() {
+        var builder = new R2dbcCriteriaBuilder(new FilterConditions(), Producto.class)
+                .withExpression(FilterExpression.and(
+                        FilterExpression.or(
+                                cond("nombre", FilterOperator.EQ, "A"),
+                                cond("nombre", FilterOperator.EQ, "B")),
+                        cond("edad", FilterOperator.GTE, "18")));
+
+        Criteria criteria = builder.build();
+
+        assertThat(criteria.isGroup()).isTrue();
+        assertThat(criteria.getGroup()).hasSize(2);
+
+        Criteria orGroup = (Criteria) criteria.getGroup().get(0);
+        assertThat(orGroup.getCombinator()).isEqualTo(Combinator.OR);
+        assertSimple((Criteria) criteria.getGroup().get(1), "edad", Comparator.GTE, 18);
     }
 }
