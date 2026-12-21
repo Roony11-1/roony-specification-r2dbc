@@ -15,6 +15,8 @@ import io.github.roony11_1.specification.core.filter.FilterCondition;
 import io.github.roony11_1.specification.core.filter.FilterConditions;
 import io.github.roony11_1.specification.core.filter.FilterExpression;
 import io.github.roony11_1.specification.core.filter.FilterOperator;
+import io.github.roony11_1.specification.core.filter.Filterable;
+import io.github.roony11_1.specification.core.filter.FilterableFields;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -33,6 +35,15 @@ class R2dbcCriteriaBuilderTest {
         private Double temperaturaMin;
         private Boolean activo;
         private Integer edad;
+    }
+
+    @Table("productos")
+    static class ProductoFiltrable {
+        @Filterable
+        private String nombre;
+        @Filterable(operators = FilterOperator.EQ)
+        private Integer edad;
+        private String secreto;
     }
 
     private static void assertSimple(Criteria internal, String column, Comparator comparator, Object value) {
@@ -431,7 +442,31 @@ class R2dbcCriteriaBuilderTest {
         assertThatThrownBy(builder::build)
                 .isInstanceOf(FilterException.class)
                 .extracting(e -> ((FilterException) e).getCode())
-                .isEqualTo(FilterErrorCode.UNSUPPORTED_TYPE);
+                .isEqualTo(FilterErrorCode.UNSUPPORTED_EXPRESSION);
+    }
+
+    @Test
+    void withFilterableRechazaCampoNoFiltrable() {
+        var builder = new R2dbcCriteriaBuilder()
+                .withFilterable(FilterableFields.of(ProductoFiltrable.class))
+                .withCondition(new FilterCondition("secreto", FilterOperator.EQ, "x"));
+
+        assertThatThrownBy(builder::build)
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.INVALID_FIELD);
+    }
+
+    @Test
+    void withFilterableRechazaOperadorNoPermitido() {
+        var builder = new R2dbcCriteriaBuilder()
+                .withFilterable(FilterableFields.of(ProductoFiltrable.class))
+                .withCondition(new FilterCondition("edad", FilterOperator.GT, "18"));
+
+        assertThatThrownBy(builder::build)
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.INVALID_OPERATOR);
     }
 
     @Test

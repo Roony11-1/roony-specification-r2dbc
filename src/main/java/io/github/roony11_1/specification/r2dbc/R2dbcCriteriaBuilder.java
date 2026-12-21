@@ -69,7 +69,8 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
      */
     public Criteria build()
     {
-        return walk(resolveEffectiveExpression(), false);
+        validateEffectiveExpression();
+        return walk(effectiveExpression(), false);
     }
 
     private Criteria walk(FilterExpression expression, boolean negated)
@@ -90,7 +91,7 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
             if (or)
             {
                 throw new FilterException(
-                    FilterErrorCode.UNSUPPORTED_TYPE, null,
+                    FilterErrorCode.UNSUPPORTED_EXPRESSION, null,
                     "Una expresion OR vacia no tiene representacion en Criteria de R2DBC;"
                         + " Criteria no admite un literal falso independiente de una columna");
             }
@@ -128,7 +129,7 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
                 "El campo del filtro no puede ser nulo o vacio");
         }
 
-        if (field.contains("."))
+        if (condition.isNested())
         {
             throw new FilterException(
                 FilterErrorCode.INVALID_FIELD, field,
@@ -167,15 +168,15 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
                 ? Criteria.where(field).isNull()
                 : Criteria.where(field).isNotNull();
             case IN -> negated
-                ? Criteria.where(field).notIn(converter.convertList(javaType, requireValue(condition, "IN")))
-                : Criteria.where(field).in(converter.convertList(javaType, requireValue(condition, "IN")));
+                ? Criteria.where(field).notIn(converter.convertList(javaType, condition.requiredValue()))
+                : Criteria.where(field).in(converter.convertList(javaType, condition.requiredValue()));
             case BETWEEN -> negated
                 ? Criteria.where(field).notBetween(
-                    converter.convertValue(javaType, requireValue(condition, "BETWEEN")),
-                    converter.convertValue(javaType, requireValue2(condition, "BETWEEN")))
+                    converter.convertValue(javaType, condition.requiredValue()),
+                    converter.convertValue(javaType, condition.requiredSecondValue()))
                 : Criteria.where(field).between(
-                    converter.convertValue(javaType, requireValue(condition, "BETWEEN")),
-                    converter.convertValue(javaType, requireValue2(condition, "BETWEEN")));
+                    converter.convertValue(javaType, condition.requiredValue()),
+                    converter.convertValue(javaType, condition.requiredSecondValue()));
             case LIKE -> negated
                 ? Criteria.where(field).notLike(likePattern(condition))
                 : Criteria.where(field).like(likePattern(condition));
@@ -189,7 +190,7 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
     private Criteria buildComparison(String field, FilterOperator operator, Class<?> javaType,
         FilterCondition condition, boolean negated)
     {
-        Object value = converter.convertValue(javaType, requireValue(condition, operator.name()));
+        Object value = converter.convertValue(javaType, condition.requiredValue());
 
         return switch (operator)
         {
@@ -215,31 +216,7 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
 
     private static String likePattern(FilterCondition condition)
     {
-        return "%" + String.valueOf(condition.getValue()) + "%";
-    }
-
-    private static Object requireValue(FilterCondition condition, String operatorName)
-    {
-        Object value = condition.getValue();
-
-        if (value == null)
-            throw new FilterException(
-                FilterErrorCode.MISSING_VALUE, condition.getField(),
-                operatorName + " requiere un valor");
-
-        return value;
-    }
-
-    private static Object requireValue2(FilterCondition condition, String operatorName)
-    {
-        Object value = condition.getValue2();
-
-        if (value == null)
-            throw new FilterException(
-                FilterErrorCode.MISSING_VALUE, condition.getField(),
-                operatorName + " requiere un segundo valor");
-
-        return value;
+        return "%" + String.valueOf(condition.requiredValue()) + "%";
     }
 
     private Class<?> resolveJavaType(String field)
