@@ -30,6 +30,16 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
         this(new FilterConditions(), null, null);
     }
 
+    public R2dbcCriteriaBuilder(Class<?> entityType)
+    {
+        this(new FilterConditions(), entityType, null);
+    }
+
+    public R2dbcCriteriaBuilder(Class<?> entityType, IValueConverter converter)
+    {
+        this(new FilterConditions(), entityType, converter);
+    }
+
     public R2dbcCriteriaBuilder(FilterConditions conditions)
     {
         this(conditions, null, null);
@@ -52,7 +62,7 @@ public class R2dbcCriteriaBuilder extends AbstractFilterBuilder<R2dbcCriteriaBui
 
     public R2dbcCriteriaBuilder(FilterConditions conditions, Class<?> entityType, IValueConverter converter)
     {
-        super(conditions);
+        super(conditions, entityType);
         this.entityType = entityType;
         this.converter = converter != null ? converter : new DefaultValueConverter();
     }

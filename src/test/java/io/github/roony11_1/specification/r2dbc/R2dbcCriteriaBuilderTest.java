@@ -14,9 +14,14 @@ import io.github.roony11_1.specification.core.exceptions.FilterException;
 import io.github.roony11_1.specification.core.filter.FilterCondition;
 import io.github.roony11_1.specification.core.filter.FilterConditions;
 import io.github.roony11_1.specification.core.filter.FilterExpression;
+import io.github.roony11_1.specification.core.filter.FilterMode;
 import io.github.roony11_1.specification.core.filter.FilterOperator;
+import io.github.roony11_1.specification.core.filter.FilterPolicy;
 import io.github.roony11_1.specification.core.filter.Filterable;
 import io.github.roony11_1.specification.core.filter.FilterableFields;
+import io.github.roony11_1.specification.core.filter.NotFilterable;
+import io.github.roony11_1.specification.core.filter.FilterMode;
+import io.github.roony11_1.specification.core.filter.FilterPolicy;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class R2dbcCriteriaBuilderTest {
 
     @Table("productos")
+    @FilterMode(FilterPolicy.OPEN)
     static class Producto {
         @Id
         private Long id;
@@ -467,6 +473,42 @@ class R2dbcCriteriaBuilderTest {
                 .isInstanceOf(FilterException.class)
                 .extracting(e -> ((FilterException) e).getCode())
                 .isEqualTo(FilterErrorCode.INVALID_OPERATOR);
+    }
+
+    @Test
+    void constructorConClaseAplicaAllowlistStrictPorDefecto() {
+        var builder = new R2dbcCriteriaBuilder(ProductoFiltrable.class)
+                .equalTo("secreto", "x");
+
+        assertThatThrownBy(builder::build)
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.INVALID_FIELD);
+    }
+
+    @Table("productos")
+    @FilterMode(FilterPolicy.OPEN)
+    static class ProductoAbierto {
+        String libre;
+        @NotFilterable
+        String bloqueado;
+    }
+
+    @Test
+    void constructorConModeloOpenPermiteLibreYRechazaNotFilterable() {
+        var permitido = new R2dbcCriteriaBuilder(ProductoAbierto.class)
+                .equalTo("libre", "x");
+
+        assertSingle(permitido.build(), "libre", Comparator.EQ, "x");
+
+        var bloqueado = new R2dbcCriteriaBuilder(ProductoAbierto.class)
+                .policy(FilterPolicy.OPEN)
+                .equalTo("bloqueado", "x");
+
+        assertThatThrownBy(bloqueado::build)
+                .isInstanceOf(FilterException.class)
+                .extracting(e -> ((FilterException) e).getCode())
+                .isEqualTo(FilterErrorCode.INVALID_FIELD);
     }
 
     @Test

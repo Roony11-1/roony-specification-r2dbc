@@ -2,7 +2,9 @@ package io.github.roony11_1.specification.r2dbc;
 
 import io.github.roony11_1.specification.core.filter.FilterCondition;
 import io.github.roony11_1.specification.core.filter.FilterConditions;
+import io.github.roony11_1.specification.core.filter.FilterMode;
 import io.github.roony11_1.specification.core.filter.FilterOperator;
+import io.github.roony11_1.specification.core.filter.FilterPolicy;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.data.annotation.Id;
@@ -20,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class R2dbcMappingTest {
 
     @Table("usuarios")
+    @FilterMode(FilterPolicy.OPEN)
     static class Usuario {
         @Id
         private Long id;
