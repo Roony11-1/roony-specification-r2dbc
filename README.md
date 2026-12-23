@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 ![Java](https://img.shields.io/badge/Java-21%2B-blue)
 
-Adaptador **Spring Data R2DBC** de **`roony-specification-core` 2.1.1**. Expone `R2dbcCriteriaBuilder`, que convierte `FilterConditions` y `FilterExpression` en un `Criteria` de Spring Data Relational/R2DBC.
+Adaptador **Spring Data R2DBC** de **`roony-specification-core` 2.2.0**. Expone `R2dbcCriteriaBuilder`, que convierte `FilterConditions` y `FilterExpression` en un `Criteria` de Spring Data Relational/R2DBC.
 
 Es el equivalente reactivo de **`roony-specification-jpa`**: ambos comparten el mismo modelo y la misma semántica de filtrado, pero producen el backend de su framework:
 
@@ -40,11 +40,11 @@ Spring Data R2DBC                → R2dbcEntityTemplate (Criteria → Query →
 <dependency>
     <groupId>io.github.roony11-1</groupId>
     <artifactId>roony-specification-r2dbc</artifactId>
-    <version>2.1.1</version>
+    <version>2.2.0</version>
 </dependency>
 ```
 
-Este módulo depende de `roony-specification-core` **2.1.1** (requiere Java 21).
+Este módulo depende de `roony-specification-core` **2.2.0** (requiere Java 21).
 
 > `spring-data-r2dbc` (y sus transitivas: `spring-data-relational`, `spring-data-commons`, `r2dbc-spi`, `reactor-core`) se declara con scope **`provided`**: la aplicación Spring Boot ya lo aporta. Este módulo **no** depende de `spring-data-jpa`, `jakarta.persistence`, `spring-webflux` ni de `roony-specification-query-params`.
 
@@ -58,13 +58,13 @@ import io.github.roony11_1.specification.core.filter.FilterOperator;
 import io.github.roony11_1.specification.core.filter.Filterable;
 import io.github.roony11_1.specification.core.filter.FilterableFields;
 
-// Condiciones fluidas (core 2.1.1) + allowlist (@Filterable en el modelo)
+// Capa fluida de alto nivel + allowlist unificada (@Filterable en el modelo)
 R2dbcCriteriaBuilder builder = new R2dbcCriteriaBuilder(new FilterConditions(), Usuario.class)
-        .withFilterable(FilterableFields.of(Usuario.class))
-        .withCondition(FilterCondition.where("nombre").iLike("Ric"))
+        .withFilterable(Usuario.class)
+        .iLike("nombre", "Ric")
         .withWhen(edad, java.util.Objects::nonNull,
-                v -> FilterCondition.where("edad").greaterThanOrEqualTo(v))
-        .withCondition(FilterCondition.where("activo").equalTo(true));
+                (b, v) -> b.greaterThanOrEqualTo("edad", v))
+        .equalTo("activo", true);
 
 Criteria criteria = builder.build();
 
@@ -135,11 +135,18 @@ new R2dbcCriteriaBuilder(FilterConditions, Class<?> entityType, IValueConverter)
 .withCondition(FilterCondition)                                 // agrega una condición (AND)
 .withConditions(List<FilterCondition>)                          // agrega varias condiciones (AND)
 .withConditions(FilterConditions)                               // agrega un conjunto de condiciones (AND)
+// Capa de alto nivel (delegan en FilterCondition.where(...)):
+.equalTo(field, value) / notEqualTo / greaterThan / greaterThanOrEqualTo / lessThan / lessThanOrEqualTo
+.between(field, min, max) / in(field, Collection<?>|Object...) / isNull / isNotNull / like / iLike
 .withWhen(valor, predicado, valor -> FilterCondition)           // agrega la condición solo si aplica
+.withWhen(valor, predicado, (builder, valor) -> ...)            // variante de alto nivel (BiConsumer)
 .withWhen(boolean, Supplier<FilterCondition>)                   // variante sin valor
+.withWhen(boolean, builder -> ...)                              // variante sin valor de alto nivel (Consumer)
 .withGroup(Consumer<FilterConditions>)                          // agrega un grupo de condiciones
 .withExpression(FilterExpression)                               // expresión completa AND/OR/NOT
 .withFilterable(FilterableFields)                               // allowlist opcional (default-deny); null la limpia
+.withFilterable(Class<?>)                                       // allowlist desde @Filterable del modelo
+.withFilterable(Class<?>, FilterableModel)                      // allowlist con modelo explícito
 .effectiveExpression()                                          // condiciones + expresión combinadas (AND)
 
 .build()                                                        // → Criteria (valida la allowlist antes de construir)
@@ -225,15 +232,15 @@ Si se pasa un campo con `.`, `R2dbcCriteriaBuilder` devuelve `FilterException` `
 
 ## Errores
 
-`FilterException` (un `RuntimeException`, de core 2.1.1) se propaga con su `FilterErrorCode` estable: `INVALID_FIELD` (campos inexistentes con `entityType`, campos nulos/vacíos o no permitidos por la allowlist), `INVALID_FIELD` para campos anidados no soportados (`a.b`), `UNSUPPORTED_EXPRESSION` para un `OR` vacío sin representación, `INVALID_VALUE` para valores mal tipados, y los códigos de sintaxis/aridad de core (`MISSING_VALUE`, `INVALID_ARITY`, `INVALID_COLLECTION`, `INVALID_SYNTAX`, `INVALID_OPERATOR`).
+`FilterException` (un `RuntimeException`, de core 2.2.0) se propaga con su `FilterErrorCode` estable: `INVALID_FIELD` (campos inexistentes con `entityType`, campos nulos/vacíos o no permitidos por la allowlist), `INVALID_FIELD` para campos anidados no soportados (`a.b`), `UNSUPPORTED_EXPRESSION` para un `OR` vacío sin representación, `INVALID_VALUE` para valores mal tipados, y los códigos de sintaxis/aridad de core (`MISSING_VALUE`, `INVALID_ARITY`, `INVALID_COLLECTION`, `INVALID_SYNTAX`, `INVALID_OPERATOR`).
 
 ## Allowlist de campos (`@Filterable` / `FilterableFields`)
 
-La allowlist se configura en el builder con `withFilterable(FilterableFields.of(Producto.class))` (escanea `@Filterable` en el modelo) o con un `FilterableModel` explícito. Es **opcional** pero **default-deny** cuando está presente: `build()` valida la expresión efectiva completa (`effectiveExpression()`) antes de construir el `Criteria` y rechaza cualquier campo u operador no permitido con `FilterException` (`INVALID_FIELD` / `INVALID_OPERATOR`), sin tocar la base de datos. `withFilterable(null)` limpia la allowlist (sin validación). El comportamiento es idéntico al de `roony-specification-jpa` y `roony-specification-spring`; ver [Campos filtrables (allowlist)](../roony-specification-core/README.md#campos-filtrables-allowlist) en core.
+La allowlist se configura en el builder con `withFilterable(Producto.class)` (atajo de `withFilterable(FilterableFields.of(Producto.class))`; escanea `@Filterable` en el modelo) o con un `FilterableModel` explícito (`withFilterable(Producto.class, model)`). Es **opcional** pero **default-deny** cuando está presente: `build()` valida la expresión efectiva completa (`effectiveExpression()`) antes de construir el `Criteria` y rechaza cualquier campo u operador no permitido con `FilterException` (`INVALID_FIELD` / `INVALID_OPERATOR`), sin tocar la base de datos. `withFilterable((FilterableFields) null)` limpia la allowlist (sin validación). El comportamiento es idéntico al de `roony-specification-jpa` y `roony-specification-spring` (misma firma heredada de `AbstractFilterBuilder`); ver [Campos filtrables (allowlist)](../roony-specification-core/README.md#campos-filtrables-allowlist) en core.
 
 ## Dependencias
 
-- `roony-specification-core` 2.1.1 (filtros, sintaxis, `IValueConverter`, expresiones, allowlist)
+- `roony-specification-core` 2.2.0 (filtros, sintaxis, `IValueConverter`, expresiones, allowlist)
 - `spring-data-r2dbc` 3.5.13 (`provided`; aporta `Criteria`/`Query` y el mapping)
 
 **No depende de:** `spring-data-jpa`, `jakarta.persistence`, `spring-webflux`, `roony-specification-query-params`.

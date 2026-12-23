@@ -448,8 +448,8 @@ class R2dbcCriteriaBuilderTest {
     @Test
     void withFilterableRechazaCampoNoFiltrable() {
         var builder = new R2dbcCriteriaBuilder()
-                .withFilterable(FilterableFields.of(ProductoFiltrable.class))
-                .withCondition(new FilterCondition("secreto", FilterOperator.EQ, "x"));
+                .withFilterable(ProductoFiltrable.class)
+                .equalTo("secreto", "x");
 
         assertThatThrownBy(builder::build)
                 .isInstanceOf(FilterException.class)
@@ -460,8 +460,8 @@ class R2dbcCriteriaBuilderTest {
     @Test
     void withFilterableRechazaOperadorNoPermitido() {
         var builder = new R2dbcCriteriaBuilder()
-                .withFilterable(FilterableFields.of(ProductoFiltrable.class))
-                .withCondition(new FilterCondition("edad", FilterOperator.GT, "18"));
+                .withFilterable(ProductoFiltrable.class)
+                .greaterThan("edad", "18");
 
         assertThatThrownBy(builder::build)
                 .isInstanceOf(FilterException.class)
